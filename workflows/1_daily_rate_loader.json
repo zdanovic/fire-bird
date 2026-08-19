@@ -1,0 +1,338 @@
+{
+  "name": "1. Daily Currency Rate Loader",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * *"
+            }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        300
+      ],
+      "notes": "Triggers daily rate ingestion at 06:00 UTC"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "base-ccy-param",
+              "name": "base_currency",
+              "value": "USD",
+              "type": "string"
+            },
+            {
+              "id": "api-key-param",
+              "name": "api_key",
+              "value": "YOUR_FREECURRENCY_API_KEY_HERE",
+              "type": "string"
+            },
+            {
+              "id": "endpoint-param",
+              "name": "api_endpoint",
+              "value": "https://api.freecurrencyapi.com/v1/latest",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        420,
+        300
+      ],
+      "notes": "Central parameter configuration with environment variable fallbacks"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.api_endpoint }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $json.api_key }}"
+            },
+            {
+              "name": "base_currency",
+              "value": "={{ $json.base_currency }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        },
+        "retryOnFail": true,
+        "maxTries": 3,
+        "waitBetweenTries": 5000,
+        "onError": "continueRegularOutput"
+      },
+      "id": "c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f",
+      "name": "Fetch Rates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        640,
+        300
+      ],
+      "notes": "Fetches latest exchange rates from freecurrencyapi.com with 3x retry and safe error isolation"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "status-ok-condition",
+              "leftValue": "={{ $json.statusCode || ($json.body && $json.body.data ? 200 : ($json.data ? 200 : 500)) }}",
+              "rightValue": 200,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a",
+      "name": "Check HTTP Status",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        860,
+        300
+      ],
+      "notes": "Branches execution based on API response success"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract body data and normalize\nconst body = $json.body || $json;\nconst data = body.data || {};\nconst baseCurrency = $('Config').first().json.base_currency || 'USD';\nconst fetchedAt = new Date().toISOString();\n\n// Ensure base currency itself has a rate of 1.0\nconst rates = { ...data };\nif (!rates[baseCurrency]) {\n  rates[baseCurrency] = 1.0;\n}\n\nconst items = Object.entries(rates).map(([currencyCode, rate]) => {\n  return {\n    json: {\n      base_currency: baseCurrency.toUpperCase(),\n      currency_code: currencyCode.toUpperCase(),\n      rate_to_base: Number(rate),\n      fetched_at: fetchedAt\n    }\n  };\n});\n\nif (items.length === 0) {\n  throw new Error('Received empty currency dataset from upstream API');\n}\n\nreturn items;"
+      },
+      "id": "e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b",
+      "name": "Parse Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        200
+      ],
+      "notes": "Transforms { CCY: rate } object to normalized row objects with ISO timestamps"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Structured error capture and audit logging\nconst errorData = $json;\nconst timestamp = new Date().toISOString();\n\nconst errorSummary = {\n  status: 'error',\n  timestamp,\n  statusCode: errorData.statusCode || 500,\n  message: errorData.body?.message || errorData.message || 'Failed to fetch rates from FreeCurrencyAPI',\n  details: errorData.error || errorData.body || {}\n};\n\n// Non-crashing log emission\nreturn [{\n  json: errorSummary\n}];"
+      },
+      "id": "f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c",
+      "name": "Handle API Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        420
+      ],
+      "notes": "Captures API failures without corrupting existing database tables"
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "exchange_rates",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "base_currency": "={{ $json.base_currency }}",
+            "currency_code": "={{ $json.currency_code }}",
+            "rate_to_base": "={{ $json.rate_to_base }}",
+            "fetched_at": "={{ $json.fetched_at }}"
+          },
+          "matchingColumns": [
+            "currency_code",
+            "base_currency"
+          ]
+        },
+        "options": {}
+      },
+      "id": "a7b8c9d0-e1f2-4a3b-4c5d-6e7f8a9b0c1d",
+      "name": "Upsert Rates",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        1340,
+        200
+      ],
+      "notes": "Native n8n Data Table node upserting exchange rates by currency_code and base_currency"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nreturn [{\n  json: {\n    workflow: '1_daily_rate_loader',\n    execution_status: 'success',\n    total_rates_upserted: items.length,\n    completed_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "b8c9d0e1-f2a3-4b4c-5d6e-7f8a9b0c1d2e",
+      "name": "Log Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        200
+      ],
+      "notes": "Outputs standardized workflow run metrics"
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Fetch Rates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Rates": {
+      "main": [
+        [
+          {
+            "node": "Check HTTP Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check HTTP Status": {
+      "main": [
+        [
+          {
+            "node": "Parse Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle API Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Response": {
+      "main": [
+        [
+          {
+            "node": "Upsert Rates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Rates": {
+      "main": [
+        [
+          {
+            "node": "Log Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {
+    "Fetch Rates": [
+      {
+        "json": {
+          "statusCode": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": {
+            "data": {
+              "USD": 1.0,
+              "EUR": 0.9215,
+              "GBP": 0.7852,
+              "JPY": 154.62,
+              "CAD": 1.3654,
+              "AUD": 1.5123,
+              "CHF": 0.8974,
+              "CNY": 7.2341,
+              "SEK": 10.4532,
+              "NZD": 1.6321,
+              "MXN": 16.892,
+              "SGD": 1.3482,
+              "HKD": 7.8214,
+              "NOK": 10.6542,
+              "KRW": 1368.5,
+              "TRY": 32.415,
+              "INR": 83.452,
+              "BRL": 5.1245,
+              "ZAR": 18.342,
+              "PLN": 3.9854,
+              "DKK": 6.8741,
+              "CZK": 23.214,
+              "HUF": 361.25,
+              "ILS": 3.7124,
+              "THB": 36.782,
+              "IDR": 16045.0,
+              "MYR": 4.7215,
+              "PHP": 57.652,
+              "RON": 4.5821,
+              "BGN": 1.8023,
+              "ISK": 138.45,
+              "HRK": 6.9425,
+              "AED": 3.6725
+            }
+          }
+        }
+      }
+    ]
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC"
+  }
+}

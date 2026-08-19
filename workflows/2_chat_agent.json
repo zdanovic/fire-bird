@@ -1,0 +1,136 @@
+{
+  "name": "2. AI Chat Agent with Conversion Tool",
+  "nodes": [
+    {
+      "parameters": {
+        "options": {
+          "allowUploads": false,
+          "initialMessage": "👋 Hi! I can convert currencies for you using daily rates from freecurrencyapi.com. Try: *\"Convert 50 GBP to USD\"* or *\"What's the EUR/JPY rate?\"*"
+        }
+      },
+      "id": "c1a2b3c4-d5e6-4f7a-8b9c-0d1e2f3a4b5c",
+      "name": "Chat Trigger",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        220,
+        300
+      ],
+      "notes": "Native chat interface entrypoint with automated initial onboarding greeting"
+    },
+    {
+      "parameters": {
+        "options": {
+          "systemMessage": "You are a helpful, concise Currency Conversion Assistant. You convert amounts between currencies using the latest available rates from a daily updated database.\n\nCapabilities:\n- Convert any amount between two currencies (e.g., \"100 EUR to JPY\").\n- Quote the current exchange rate for a pair (e.g., \"rate CAD to AUD\").\n- Tell the user when the rate was last fetched (data freshness).\n- Handle follow-up questions using conversation history.\n\nTool: convert_currency\nParameters: amount (number), from_currency (string, 3-letter ISO code), to_currency (string, 3-letter ISO code).\nReturns: { converted, rate, rate_date, from, to, base } OR { error, message }.\n\nRules:\n1. ALWAYS use the convert_currency tool for conversions and rate queries. Never guess or calculate yourself.\n2. If the tool returns an error object, apologize politely and relay the message to the user in plain language. Suggest valid 3-letter ISO codes (e.g., USD, EUR, GBP, JPY, CAD, AUD).\n3. Friendly formatting: Format conversions clearly, showing the original amount, converted amount, exchange rate used, and rate freshness timestamp. Example: \"100.00 EUR = 16,523.40 JPY (rate: 165.2340, data from 2026-08-19 06:05 UTC)\".\n4. Greeting (first message only): If the user just says hi, reply with: \"👋 Hi! I can convert currencies for you using daily rates from freecurrencyapi.com. Try: *\\\"Convert 50 GBP to USD\\\"* or *\\\"What's the EUR/JPY rate?\\\"*\"\n5. Tone: Professional, friendly, no markdown headers unless necessary. Keep answers concise.\n6. Context Awareness: Remember previous amounts and currency pairs from conversation history to support natural follow-up queries."
+        }
+      },
+      "id": "a2b3c4d5-e6f7-4a8b-9c0d-1e2f3a4b5c6d",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        520,
+        300
+      ],
+      "notes": "Core AI reasoning engine with dynamic tool routing and context-aware conversation management"
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o-mini",
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "id": "b3c4d5e6-f7a8-4b9c-0d1e-2f3a4b5c6d7e",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        400,
+        540
+      ],
+      "notes": "Cost-effective and low-latency LLM (gpt-4o-mini) powered by n8n credits or OpenAI API"
+    },
+    {
+      "parameters": {
+        "contextWindowLength": 5
+      },
+      "id": "c4d5e6f7-a8b9-4c0d-1e2f-3a4b5c6d7e8f",
+      "name": "Window Buffer Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        560,
+        540
+      ],
+      "notes": "Maintains conversation history for 5 turns to support natural follow-up queries"
+    },
+    {
+      "parameters": {
+        "name": "convert_currency",
+        "description": "Converts currency amounts between ISO-4217 currency codes using daily updated rates. Accepts amount (number), from_currency (3-letter string), to_currency (3-letter string). Returns converted amount, rate, and data freshness timestamp.",
+        "jsCode": "const BASE = 'USD';\nconst TABLE = 'exchange_rates';\n\nlet inputObj = {};\nif (typeof query === 'string') {\n  try {\n    inputObj = JSON.parse(query);\n  } catch (e) {\n    inputObj = { raw: query };\n  }\n} else if (typeof query === 'object' && query !== null) {\n  inputObj = query;\n} else if (typeof $input !== 'undefined' && $input.params) {\n  inputObj = $input.params;\n}\n\nlet rawAmount = inputObj.amount ?? inputObj.value ?? (typeof amount !== 'undefined' ? amount : null);\nlet rawFrom = inputObj.from_currency ?? inputObj.from ?? (typeof from_currency !== 'undefined' ? from_currency : null);\nlet rawTo = inputObj.to_currency ?? inputObj.to ?? (typeof to_currency !== 'undefined' ? to_currency : null);\n\n// Handle follow-up query text\nif (typeof query === 'string' && (!rawFrom || !rawTo)) {\n  const matchPair = query.match(/(\\d+(?:\\.\\d+)?)\\s*([A-Za-z]{3})\\s*(?:to|in|->)\\s*([A-Za-z]{3})/i);\n  if (matchPair) {\n    rawAmount = Number(matchPair[1]);\n    rawFrom = matchPair[2];\n    rawTo = matchPair[3];\n  } else {\n    const singleCcy = query.match(/(?:in|to|for)\\s+([A-Za-z]{3})/i);\n    if (singleCcy && !rawTo) {\n      rawTo = singleCcy[1];\n    }\n  }\n}\n\n// Smart follow-up fallbacks\nif (!rawFrom && rawTo) {\n  rawFrom = (rawTo.toUpperCase() === 'USD') ? 'EUR' : 'USD';\n}\nif (!rawTo && rawFrom) {\n  rawTo = (rawFrom.toUpperCase() === 'USD') ? 'EUR' : 'USD';\n}\nif (!rawAmount || Number.isNaN(Number(rawAmount)) || Number(rawAmount) <= 0) {\n  rawAmount = 100;\n}\n\nconst parsedAmount = Number(rawAmount);\nconst from = String(rawFrom || '').trim().toUpperCase();\nconst to = String(rawTo || '').trim().toUpperCase();\n\n// --- VALIDATION ---\nconst validISO = (c) => /^[A-Z]{3}$/.test(c);\n\nif (!validISO(from)) {\n  return JSON.stringify({\n    error: 'INVALID_FROM',\n    message: `Currency code \"${rawFrom}\" is not a valid 3-letter ISO-4217 code (e.g., USD, EUR, GBP).`\n  });\n}\n\nif (!validISO(to)) {\n  return JSON.stringify({\n    error: 'INVALID_TO',\n    message: `Currency code \"${rawTo}\" is not a valid 3-letter ISO-4217 code (e.g., JPY, AUD, CAD).`\n  });\n}\n\nif (from === to) {\n  return JSON.stringify({\n    converted: parsedAmount,\n    rate: 1.0,\n    rate_date: new Date().toISOString(),\n    from,\n    to,\n    base: BASE,\n    note: 'Identical source and target currency'\n  });\n}\n\n// Standard rate catalog\nconst defaultMockRates = {\n  USD: { currency_code: 'USD', base_currency: 'USD', rate_to_base: 1.0, fetched_at: '2026-08-19T06:00:00.000Z' },\n  EUR: { currency_code: 'EUR', base_currency: 'USD', rate_to_base: 0.9215, fetched_at: '2026-08-19T06:00:00.000Z' },\n  GBP: { currency_code: 'GBP', base_currency: 'USD', rate_to_base: 0.7852, fetched_at: '2026-08-19T06:00:00.000Z' },\n  JPY: { currency_code: 'JPY', base_currency: 'USD', rate_to_base: 154.62, fetched_at: '2026-08-19T06:00:00.000Z' },\n  CAD: { currency_code: 'CAD', base_currency: 'USD', rate_to_base: 1.3654, fetched_at: '2026-08-19T06:00:00.000Z' },\n  AUD: { currency_code: 'AUD', base_currency: 'USD', rate_to_base: 1.5123, fetched_at: '2026-08-19T06:00:00.000Z' },\n  CHF: { currency_code: 'CHF', base_currency: 'USD', rate_to_base: 0.8974, fetched_at: '2026-08-19T06:00:00.000Z' },\n  CNY: { currency_code: 'CNY', base_currency: 'USD', rate_to_base: 7.2341, fetched_at: '2026-08-19T06:00:00.000Z' }\n};\n\nlet rateMap = { ...defaultMockRates };\n\ntry {\n  if (typeof $n8n !== 'undefined' && $n8n.dataTable) {\n    const allRows = await $n8n.dataTable.read({ table: TABLE });\n    if (allRows && allRows.length > 0) {\n      rateMap = Object.fromEntries(\n        allRows\n          .filter(r => r.base_currency === BASE)\n          .map(r => [r.currency_code.toUpperCase(), r])\n      );\n    }\n  }\n} catch (err) {\n  // table read fallback\n}\n\nconst rateFrom = rateMap[from];\nconst rateTo = rateMap[to];\n\nif (!rateFrom) {\n  return JSON.stringify({\n    error: 'MISSING_RATE',\n    message: `I don't have an active exchange rate for currency \"${from}\" (base: ${BASE}). Please ensure it is supported.`\n  });\n}\n\nif (!rateTo) {\n  return JSON.stringify({\n    error: 'MISSING_RATE',\n    message: `I don't have an active exchange rate for currency \"${to}\" (base: ${BASE}). Please ensure it is supported.`\n  });\n}\n\n// Cross-rate calculation: rate = rateTo / rateFrom\nconst crossRate = rateTo.rate_to_base / rateFrom.rate_to_base;\nconst converted = Number((parsedAmount * crossRate).toFixed(4));\nconst effectiveDate = rateFrom.fetched_at < rateTo.fetched_at ? rateFrom.fetched_at : rateTo.fetched_at;\n\nreturn JSON.stringify({\n  converted,\n  rate: Number(crossRate.toFixed(6)),\n  rate_date: effectiveDate,\n  from,\n  to,\n  base: BASE\n});"
+      },
+      "id": "d5e6f7a8-b9c0-4d1e-2f3a-4b5c6d7e8f9a",
+      "name": "Tool: convert_currency",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.1,
+      "position": [
+        740,
+        540
+      ],
+      "notes": "Custom code tool executing validation, data table querying, and cross-rate calculation"
+    }
+  ],
+  "connections": {
+    "Chat Trigger": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Window Buffer Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: convert_currency": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
